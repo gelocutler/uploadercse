@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>CSE ELITE | Question Uploader</title>
+  <title>CSE ELITE | Smart Uploader</title>
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <link href="https://unpkg.com/boxicons@2.1.4/css/boxicons.min.css" rel="stylesheet">
   <style>
@@ -76,11 +76,11 @@
 </head>
 <body>
 
-  <h2><i class='bx bxs-server'></i> CSE ELITE: Database Manager</h2>
+  <h2><i class='bx bxs-server'></i> CSE ELITE: Smart Uploader</h2>
 
   <span class="muted">
     <b>Format Guide:</b> Paste text below. Separate questions with a blank line.<br>
-    Format: Question, Choices (A-D), Answer: X, Rationale: ...
+    <i>Note: Choices will be automatically shuffled (Rumbled) to avoid patterns.</i>
   </span>
 
   <textarea id="bulkRaw" placeholder="Paste your CSE questions here...
@@ -104,7 +104,7 @@ Rationale: Joyful means happy."></textarea>
 
   <div class="controls">
     <div class="controls-row">
-      <button id="btnPreview"><i class='bx bx-scan'></i> 1. Scan & Verify</button>
+      <button id="btnPreview"><i class='bx bx-shuffle'></i> 1. Scan & Rumble Choices</button>
       <button id="btnUpload" disabled><i class='bx bx-cloud-upload'></i> 2. Upload to App</button>
       <button id="btnClear"><i class='bx bx-trash'></i> Clear</button>
       <button id="btnFetch"><i class='bx bx-data'></i> View Live Data</button>
@@ -113,7 +113,7 @@ Rationale: Joyful means happy."></textarea>
   </div>
 
   <div id="previewContainer" class="preview-container" style="display:none">
-    <div class="preview-header">Scan Results</div>
+    <div class="preview-header">Scan Results (Choices Shuffled)</div>
     <div id="previewList"></div>
   </div>
 
@@ -125,10 +125,9 @@ Rationale: Joyful means happy."></textarea>
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
     import {
-      getFirestore, collection, addDoc, doc, deleteDoc, getDocs, query, orderBy
+      getFirestore, collection, addDoc, doc, deleteDoc, getDocs, query, orderBy, where, limit
     } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
-    // --- UPDATED CONFIG FOR CSE REVIEWER ---
     const firebaseConfig = {
       apiKey: "AIzaSyBY4msSow0k_2iP0IJeMZH8Qbzdj5lXeAo",
       authDomain: "csereviewer-fef62.firebaseapp.com",
@@ -146,14 +145,20 @@ Rationale: Joyful means happy."></textarea>
     const escapeHtml = (str) => (!str ? "" : str.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m]));
     const cleanText = (s) => (s || "").replace(/\s+/g, " ").trim();
 
+    // Fisher-Yates Shuffle
+    function shuffleArray(array) {
+      for (let i = array.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [array[i], array[j]] = [array[j], array[i]];
+      }
+      return array;
+    }
+
     // --- CSE TOPIC DETECTION ---
     function detectTopic(text) {
       const q = text.toLowerCase();
-      
-      // Explicit Override via "Category: X" line
       const explicit = text.match(/(?:Category|Topic)\s*[:\-]\s*(Numerical|Verbal|Analytical|GenInfo|Clerical)/i);
       if (explicit) {
-          // Normalize to PascalCase
           const t = explicit[1].toLowerCase();
           if(t.includes('num')) return "Numerical";
           if(t.includes('verb')) return "Verbal";
@@ -162,7 +167,6 @@ Rationale: Joyful means happy."></textarea>
           if(t.includes('cler')) return "Clerical";
       }
 
-      // Keywords Auto-Detection
       const map = {
         Numerical: ["math", "number", "compute", "calculate", "algebra", "fraction", "percent", "ratio", "solve"],
         Verbal: ["grammar", "english", "synonym", "antonym", "paragraph", "verb", "noun", "correct usage", "sentence"],
@@ -176,34 +180,28 @@ Rationale: Joyful means happy."></textarea>
       if (map.Analytical.some(w => q.includes(w))) return "Analytical";
       if (map.GenInfo.some(w => q.includes(w))) return "GenInfo";
       if (map.Clerical.some(w => q.includes(w))) return "Clerical";
-      
-      return "General"; // Fallback
+      return "General";
     }
 
-    // --- PARSER ---
+    // --- PARSER WITH SHUFFLE ---
     function parseBlock(block) {
       const lines = block.split(/\r?\n/).map(l => l.trim()).filter(l => l !== "");
       if (lines.length === 0) return null;
 
-      // Question extraction
       let question = lines[0].replace(/^\d+[\.\)\-]\s*/, "").trim(); 
-      
       let choices = { A: "", B: "", C: "", D: "" };
-      let answerLetter = "";
+      let originalAnswerLetter = "";
       let rationale = "";
 
       lines.forEach(line => {
         const cleanLine = line.replace(/[\u200B-\u200D\uFEFF]/g, ''); 
         
-        // Detect Answer
         const ansMatch = cleanLine.match(/^(?:Answer|Ans|ANS)\s*[:\-\.]\s*([A-Za-z])/i);
-        if (ansMatch) { answerLetter = ansMatch[1].toUpperCase(); return; }
+        if (ansMatch) { originalAnswerLetter = ansMatch[1].toUpperCase(); return; }
 
-        // Detect Rationale
         const ratMatch = cleanLine.match(/^(?:Rationale|Rat)\s*[:\-\.]\s*(.*)/i);
         if (ratMatch) { rationale = ratMatch[1]; return; }
 
-        // Detect Choices
         const choiceMatch = cleanLine.match(/^([A-Da-d])\s*[\.\)\-]\s*(.*)/);
         if (choiceMatch && !cleanLine.toLowerCase().startsWith("answer")) {
           const letter = choiceMatch[1].toUpperCase();
@@ -211,29 +209,38 @@ Rationale: Joyful means happy."></textarea>
         }
       });
 
-      // Validation
       const missing = [];
       if (!question) missing.push("Question");
       if (!choices.A) missing.push("Option A");
       if (!choices.B) missing.push("Option B");
       if (!choices.C) missing.push("Option C");
       if (!choices.D) missing.push("Option D");
-      if (!answerLetter) missing.push("Answer Key");
+      if (!originalAnswerLetter) missing.push("Answer Key");
 
-      // Map Answer Letter to Actual String Value (Required by Reviewer App)
-      // The Reviewer checks: if(selectedString === correctString)
+      // Logic: Get correct TEXT, then SHUFFLE options
       let correctString = "";
-      if(answerLetter && choices[answerLetter]) {
-          correctString = choices[answerLetter];
+      let finalOptions = [choices.A, choices.B, choices.C, choices.D];
+      let finalAnswerLetter = originalAnswerLetter;
+
+      if(originalAnswerLetter && choices[originalAnswerLetter]) {
+          correctString = choices[originalAnswerLetter];
+          
+          // --- SHUFFLE LOGIC (RUMBLE) ---
+          finalOptions = shuffleArray([...finalOptions]); // Shuffle the array
+          
+          // Find where the correct string moved to
+          const newIndex = finalOptions.indexOf(correctString);
+          const letters = ['A', 'B', 'C', 'D'];
+          finalAnswerLetter = letters[newIndex];
       } else {
-          missing.push("Answer Key Mismatch (Letter not in choices)");
+          missing.push("Answer Key Mismatch");
       }
 
       return {
         question, 
-        options: [choices.A, choices.B, choices.C, choices.D], // Convert to Array for Firestore
+        options: finalOptions, // These are now shuffled
         correct: correctString, 
-        answerLetter, // Keep for UI display
+        answerLetter: finalAnswerLetter, // This is the NEW letter
         rationale, 
         category: detectTopic(block),
         isValid: missing.length === 0,
@@ -264,17 +271,14 @@ Rationale: Joyful means happy."></textarea>
 
     els.previewBtn.addEventListener("click", () => {
       const raw = els.raw.value;
-      if (!raw.trim()) {
-        els.status.innerHTML = "Please paste text first.";
-        return;
-      }
+      if (!raw.trim()) { els.status.innerHTML = "Please paste text first."; return; }
 
       parsedData = parseBulk(raw);
       els.previewCont.style.display = "block";
       els.dbCont.style.display = "none";
       
       if (parsedData.length === 0) {
-        els.status.innerHTML = "No questions detected. Check format.";
+        els.status.innerHTML = "No questions detected.";
         els.previewList.innerHTML = "<div style='padding:10px'>No data found.</div>";
         return;
       }
@@ -284,30 +288,25 @@ Rationale: Joyful means happy."></textarea>
 
       parsedData.forEach((p, i) => {
         if (p.isValid) validCount++;
-        
         const errorClass = p.isValid ? "" : "error-card";
-        const errorMsg = p.isValid ? "" : `<span class="error-msg"><i class='bx bxs-error-circle'></i> MISSING: ${p.missing.join(", ")}</span>`;
+        const errorMsg = p.isValid ? "" : `<span class="error-msg">MISSING: ${p.missing.join(", ")}</span>`;
         
         html += `
           <div class="question-card ${errorClass}">
             ${errorMsg}
-            <div style="display:flex; justify-content:space-between; align-items:flex-start">
+            <div style="display:flex; justify-content:space-between;">
               <span class="badge badge-topic">${p.category}</span>
-              <span class="badge ${p.isValid ? 'badge-ans' : 'badge-missing'}">Ans: ${p.answerLetter}</span>
+              <span class="badge ${p.isValid ? 'badge-ans' : 'badge-missing'}">New Ans: ${p.answerLetter}</span>
             </div>
-            
             <div class="q-text">Q${i+1}. ${escapeHtml(p.question)}</div>
-            
             <div class="choices-box">
-              ${p.options[0] ? `A. ${escapeHtml(p.options[0])}` : `<span style="color:#ef4444">A. (Missing)</span>`}<br>
-              ${p.options[1] ? `B. ${escapeHtml(p.options[1])}` : `<span style="color:#ef4444">B. (Missing)</span>`}<br>
-              ${p.options[2] ? `C. ${escapeHtml(p.options[2])}` : `<span style="color:#ef4444">C. (Missing)</span>`}<br>
-              ${p.options[3] ? `D. ${escapeHtml(p.options[3])}` : `<span style="color:#ef4444">D. (Missing)</span>`}
+              A. ${escapeHtml(p.options[0])}<br>
+              B. ${escapeHtml(p.options[1])}<br>
+              C. ${escapeHtml(p.options[2])}<br>
+              D. ${escapeHtml(p.options[3])}
             </div>
-
             ${p.rationale ? `<div class="meta-box"><b>Rationale:</b> ${escapeHtml(p.rationale)}</div>` : ""}
-          </div>
-        `;
+          </div>`;
       });
 
       els.previewList.innerHTML = html;
@@ -315,11 +314,11 @@ Rationale: Joyful means happy."></textarea>
       if (validCount > 0) {
         els.uploadBtn.disabled = false;
         els.uploadBtn.innerHTML = `<i class='bx bx-cloud-upload'></i> Upload ${validCount} Items`;
-        els.status.innerHTML = `Found <b>${parsedData.length}</b> blocks. <b>${validCount}</b> are valid.`;
+        els.status.innerHTML = `Scanned <b>${parsedData.length}</b>. Valid: <b>${validCount}</b>. Choices have been shuffled.`;
       } else {
         els.uploadBtn.disabled = true;
         els.uploadBtn.textContent = "Fix Errors First";
-        els.status.innerHTML = "<span style='color:#ef4444'>All items have errors. Cannot upload.</span>";
+        els.status.innerHTML = "All items have errors.";
       }
     });
 
@@ -328,41 +327,58 @@ Rationale: Joyful means happy."></textarea>
       if (validItems.length === 0) return;
 
       els.uploadBtn.disabled = true;
-      els.uploadBtn.textContent = "Uploading...";
-      els.status.textContent = "Connecting to Database...";
+      els.uploadBtn.textContent = "Processing...";
+      els.status.innerHTML = "<i class='bx bx-loader-alt bx-spin'></i> Checking for duplicates & uploading...";
 
       let successCount = 0;
+      let skippedCount = 0;
       let errorCount = 0;
 
-      // BATCH UPLOAD TO 'questions' COLLECTION
       for (const item of validItems) {
         try {
+          const qClean = cleanText(item.question);
+
+          // 1. DUPLICATE CHECK
+          const dupQuery = query(
+            collection(db, "questions"), 
+            where("question", "==", qClean),
+            limit(1) 
+          );
+          const dupSnap = await getDocs(dupQuery);
+
+          if (!dupSnap.empty) {
+            skippedCount++;
+            continue;
+          }
+
+          // 2. UPLOAD IF UNIQUE
           const docData = {
             category: item.category,
-            question: cleanText(item.question),
-            options: item.options.map(cleanText), // Array
-            correct: cleanText(item.correct),     // String value
+            question: qClean,
+            options: item.options.map(cleanText),
+            correct: cleanText(item.correct),
             rationale: cleanText(item.rationale),
             timestamp: Date.now()
           };
 
-          // Save to 'questions' collection (Reviewer App reads this)
           await addDoc(collection(db, "questions"), docData);
-          
           successCount++;
+
         } catch (err) {
           console.error("Upload failed:", err);
           errorCount++;
         }
       }
 
-      els.status.innerHTML = `<span style="color:#10b981"><b>Success!</b> Uploaded: ${successCount}</span> | Failed: ${errorCount}`;
-      
+      let msg = `<span style="color:#10b981"><b>Finished!</b> Added: ${successCount}</span>`;
+      if (skippedCount > 0) msg += ` | <span style="color:#fbbf24">Skipped (Duplicate): ${skippedCount}</span>`;
+      if (errorCount > 0) msg += ` | Failed: ${errorCount}`;
+
+      els.status.innerHTML = msg;
       els.uploadBtn.textContent = "Upload Complete";
       els.raw.value = ""; 
       els.previewCont.style.display = "none";
-      
-      fetchDatabase(); // Refresh list
+      fetchDatabase(); 
     });
 
     els.clearBtn.addEventListener("click", () => {
@@ -376,68 +392,45 @@ Rationale: Joyful means happy."></textarea>
     async function fetchDatabase() {
       els.previewCont.style.display = "none";
       els.dbCont.style.display = "block";
-      els.dbList.innerHTML = "<div style='padding:20px; text-align:center;'>Loading from Firestore...</div>";
+      els.dbList.innerHTML = "<div style='padding:20px; text-align:center;'>Loading DB...</div>";
 
       try {
-        // Query 'questions' collection
         const q = query(collection(db, "questions"), orderBy("timestamp", "desc"));
         const snapshot = await getDocs(q);
 
         if (snapshot.empty) {
-          els.dbList.innerHTML = "<div style='padding:20px; text-align:center;'>Database is empty. Upload some questions!</div>";
+          els.dbList.innerHTML = "<div style='padding:20px; text-align:center;'>Database is empty.</div>";
           return;
         }
 
-        let html = `<table>
-          <thead>
-            <tr>
-              <th width="60%">Question & Answer</th>
-              <th>Category</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody>`;
-
+        let html = `<table><thead><tr><th width="60%">Question</th><th>Category</th><th>Action</th></tr></thead><tbody>`;
         snapshot.forEach(docSnap => {
           const d = docSnap.data();
           html += `
             <tr id="row-${docSnap.id}">
               <td>
                 <div style="font-weight:bold; margin-bottom:5px;">${escapeHtml(d.question)}</div>
-                <div style="font-size:12px; color:#94a3b8;">
-                   Correct: <b style="color:#10b981">${escapeHtml(d.correct)}</b>
-                   <br>Rationale: ${escapeHtml(d.rationale || "None")}
-                </div>
+                <div style="font-size:12px; color:#94a3b8;">Correct: <b style="color:#10b981">${escapeHtml(d.correct)}</b></div>
               </td>
               <td><span class="badge badge-topic">${d.category || "General"}</span></td>
-              <td>
-                <button style="background:#ef4444; padding:6px 12px; font-size:12px;" 
-                  onclick="window.deleteItem('${docSnap.id}')">Delete</button>
-              </td>
-            </tr>
-          `;
+              <td><button style="background:#ef4444; padding:6px 12px; font-size:12px;" onclick="window.deleteItem('${docSnap.id}')">Delete</button></td>
+            </tr>`;
         });
-        
         html += "</tbody></table>";
         els.dbList.innerHTML = html;
         els.status.textContent = `Loaded ${snapshot.size} questions.`;
-
       } catch (err) {
-        els.dbList.innerHTML = `<div style="color:#ef4444; padding:20px;">Error loading DB: ${err.message}<br>Check Firebase Rules.</div>`;
+        els.dbList.innerHTML = `<div style="color:#ef4444; padding:20px;">Error: ${err.message}</div>`;
       }
     }
 
     window.deleteItem = async (id) => {
-      if(!confirm("Permanently delete this question?")) return;
+      if(!confirm("Delete this?")) return;
       try {
         await deleteDoc(doc(db, "questions", id));
-        const row = document.getElementById(`row-${id}`);
-        if(row) row.style.display = 'none';
-      } catch(e) {
-        alert("Error deleting: " + e.message);
-      }
+        document.getElementById(`row-${id}`).style.display = 'none';
+      } catch(e) { alert(e.message); }
     };
-
   </script>
 </body>
 </html>
